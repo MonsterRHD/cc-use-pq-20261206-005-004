@@ -10,10 +10,11 @@
 npm test
 npm run build
 npm run acceptance
+npm run split-acceptance
 npm start -- --config ./registry.json --database ./ledger.sqlite --port 8080
 ```
 
-`npm run acceptance` 在环回地址启动服务，临时生成合成运单、站点登录凭据和设备签名密钥，结束后清理数据库。日常部署应为服务配置受控的本地 SQLite 目录及限权的文件访问。服务监听 `127.0.0.1`，对外接入时由部署方提供 TLS 终止、连接限额和来源网络控制。服务依赖各站为设备与网关维持可靠时钟，凭据签发和到期使用网关时钟。
+`npm run acceptance` 在环回地址启动服务，临时生成合成运单、站点登录凭据和设备签名密钥，结束后清理数据库。`npm run split-acceptance` 演示整箱在换装站分装为两个子箱、各自后段监测与放行，以及父段晚到争议的处理。日常部署应为服务配置受控的本地 SQLite 目录及限权的文件访问。服务监听 `127.0.0.1`，对外接入时由部署方提供 TLS 终止、连接限额和来源网络控制。服务依赖各站为设备与网关维持可靠时钟，凭据签发和到期使用网关时钟。
 
 ## 登记配置
 
@@ -27,7 +28,7 @@ npm start -- --config ./registry.json --database ./ledger.sqlite --port 8080
 | 运单 | `id`、`policy`、`legs`。每段包含 `id`、`deviceId`、`from`、`to`、`startsAt`、`endsAt`，依运输顺序首尾相接 |
 | 温控策略 | `minTemperatureMilliC`、`maxTemperatureMilliC`、`minHumidityMilliPct`、`maxHumidityMilliPct`、`maxGapMs`。温度用千分之一摄氏度，湿度用千分之一百分点 |
 
-设备身份绑定公钥。每段到达站须配置 `witness`，始发站须配置 `issue`，最终到达站须配置 `redeem`。运输站点中具有 `inspect` 的操作员可读运单证据。运行账本绑定注册表的内容，重开时允许字段和无序清单重排。SQLite 数据库及设备私钥应由各自的服务账户保管。
+设备身份绑定公钥。每段到达站须配置 `witness`，始发站须配置 `issue`，最终到达站须配置 `redeem`。运输站点中具有 `inspect` 的操作员可读运单证据。换装站另可配置 `split` 能力办理分装交接。运行账本绑定注册表的内容，重开时允许字段和无序清单重排。SQLite 数据库及设备私钥应由各自的服务账户保管。
 
 ## 设备消息
 
@@ -63,9 +64,43 @@ protocol, shipmentId, legId, deviceId, kind, capturedAt, payload
 
 签发时的依据包含各段封签摘要、序号清单承诺、温控结论、见证及适用策略。之后出现可核验的争议会撤销尚未核销的凭据。若交接已完成，运单保留原来核销并另记争议。分页接口接受开区间起点 `after` 和页大小 `limit`，分别返回区段槽位或审计事件 ID 类型的 `nextCursor`。在收件尚未关闭的区段，较低槽位可能在翻页后补到，需要从头重新读取或等封签核验后读取完整清单。
 
+## 换装站分装交接
+
+整箱运单的目的地可以是换装（分拨）站。到站后货物分装给两个或更多接收站时，由具备 `split` 能力的换装站操作员在网关内办理分装，保证同一批实物不会变成两份可兑现承诺。子箱是账本内派生的运单，标识符为 `计划ID--子箱ID`，无需在注册表里预登记。
+
+办理顺序与状态：
+
+1. **登记分装准备** `POST /v1/shipments/S/splits`，提交 `requestId`、`planId`、父箱全部实物单元 `units` 与每个子箱的 `id`、`destination`、`units`、后段 `legs`（新探头、新到达站、连续观测窗）。网关校验各子箱单元互不相交、并集恰好等于整箱单元，且首段从换装站出发、不早于父箱到达。计划状态为 `prepared`。
+2. **分装见证** 每个子箱分别由换装站 `witness` 提交见证，必须引用父箱末段已核验的同一封签摘要，并记录该子箱对应的实物单元；两个计划可由不同操作员补见证。见证固定不可改，暂扣须说明理由。
+3. **分装生效** `POST .../splits/P/effect`，要求父箱各段证据完整可核验、每个子箱都有批准见证、且父箱尚未核销。生效是一次 SQLite 事务：父箱尚未使用的活动凭据立即撤销，此后父箱不能再签发或核销整箱凭据。
+4. **子箱后段** 子箱探头沿用同一签名消息协议（`shipmentId` 为派生运单），各自的到达站提交各自的区段见证。
+5. **子箱放行** 换装站对子箱签发凭据，子箱到达站核销。子箱证明体包含三部分：按原签名主体核验的父箱共同前段、换装站对该子箱实物范围的见证、仅属于该子箱设备与到达站的后段证据。
+
+防双花与争议规则：
+
+- 父箱一旦有效核销，分装登记和生效都被拒绝；分装一旦生效，父箱那张未使用的单据既不能核销也不能重新签发。两侧并发办理由 `BEGIN IMMEDIATE` 事务与唯一索引裁决，只有一方成功。
+- 父箱共同前段出现可核验争议时，所有尚未核销的相关子箱凭据被撤销（审计原因为 `shared_prefix_dispute`）；已核销的交接保留并另记争议。
+- 只发生在一个子箱后段的争议只撤销该子箱的凭据，另一条分装路线不受影响、可继续放行。
+- 登记、见证、生效、废弃、签发和核销都支持按 `requestId` 幂等重放，全过程写入父箱审计，重启后可凭原请求确认结果。
+- `prepared` 计划可由换装站 `abandon` 后用新的 `planId` 重新登记；`effected` 计划不可废弃。
+
+| 操作 | 路径 | 权限 |
+| --- | --- | --- |
+| POST | `/v1/shipments/S/splits` | 换装站 `split` |
+| GET | `/v1/shipments/S/splits/P` | 路由各站 `inspect`（含子箱到达站） |
+| POST | `/v1/shipments/S/splits/P/boxes/B/witness` | 换装站 `witness` |
+| POST | `/v1/shipments/S/splits/P/effect` `/abandon` | 换装站 `split` |
+| POST | `/v1/shipments/S/splits/P/boxes/B/legs/L/review` | 子区段到达站 `witness` |
+| POST | `/v1/shipments/S/splits/P/boxes/B/permits` | 换装站 `split` |
+| POST | `/v1/shipments/S/splits/P/boxes/B/permits/Q/redeem` | 子箱到达站 `redeem` |
+| GET | `/v1/shipments/S/splits/P/boxes/B/permits/Q` | 路由各站 `inspect` |
+| GET | `.../boxes/B/legs/L/evidence[/D]` | 路由各站 `inspect` |
+
+`GET .../splits/P` 返回计划状态、每个子箱的实物单元与见证、后段各区段缺口与阻塞原因、最新子箱凭据及核销回执，接收人员据此判断当前能领什么。
+
 ## 模块
 
-`src/wire` 负责消息格式和设备、站点身份范围。 `src/chain` 负责区段拼接、争议、温控判断和见证。 `src/release` 负责签发、证明和核销。 `src/local` 管理 HTTP 与 SQLite 持久化。一项造成凭据撤销的来件和相关审计在同一 SQLite 事务中保存，重启后可以凭原请求重新确认操作结果。
+`src/wire` 负责消息格式和设备、站点身份范围。 `src/chain` 负责区段拼接、争议、温控判断和见证。 `src/release` 负责签发、证明和核销。 `src/split` 负责分装计划、换装见证、子箱区段授权、子箱凭据与共同前段争议联动，以及分装凭据的离线复核。 `src/local` 管理 HTTP 与 SQLite 持久化。一项造成凭据撤销的来件和相关审计在同一 SQLite 事务中保存，重启后可以凭原请求重新确认操作结果。
 
 ## 离线复核
 
@@ -76,3 +111,11 @@ npm start -- --config ./registry.json --verify ./audit-bundle.json
 ```
 
 复核程序验证原始设备签名、采样序号、清单、温控结论和已登记的见证身份，并重算签发依据摘要。签发和见证记录来自可信网关导出，摘要用于交叉复核内容。凭据当前是否可使用、是否已核销及是否存在之后到达的争议，由在线网关确认。
+
+分装子箱凭据的离线复核额外需要在线网关使用的同一账本，以核对分装计划、实物单元划分和换装站见证：
+
+```sh
+npm start -- --config ./registry.json --database ./ledger.sqlite --verify-split ./split-bundle.json
+```
+
+复核包的 `prefixEvidence` 按父箱区段归集、`subEvidence` 按子箱区段归集。程序重新验证两类证据上的设备签名，重算共同前段与子箱后段的温控结论，核对子箱证明体中的实物单元与账本登记的划分一致，并确认换装见证引用的是父箱末段封签。

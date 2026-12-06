@@ -56,6 +56,10 @@ export function issuePermit(ledger, shipment, operator, payload, maxTtlMs, now) 
     if (ledger.redeemedPermit(shipment.id)) {
       conflict('shipment_released', 'the shipment already has a completed redemption');
     }
+    if (typeof ledger.activeSplitPlan === 'function' && ledger.activeSplitPlan(shipment.id)) {
+      conflict('split_in_progress',
+        'a split plan is registered for this shipment; the whole-box permit can no longer be issued');
+    }
     const current = ledger.activePermit(shipment.id);
     if (current && !expireIfDue(ledger, current, now)) {
       conflict('active_permit_exists', 'the shipment already has an active permit');
@@ -127,6 +131,13 @@ export function redeemPermit(ledger, shipment, operator, permitId, payload, now)
     const status = effectiveStatus(row, now);
     if (status !== 'active') {
       return { rejectedStatus: status };
+    }
+    if (typeof ledger.activeSplitPlan === 'function') {
+      const split = ledger.activeSplitPlan(shipment.id);
+      if (split && split.status === 'effected') {
+        conflict('split_effected',
+          'the split has taken effect; the unused whole-box permit can no longer be redeemed');
+      }
     }
     if (now < row.issued_at) {
       throw new Problem(503, 'clock_before_issue', 'the ledger clock precedes the issue time');

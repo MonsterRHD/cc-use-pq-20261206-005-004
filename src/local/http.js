@@ -7,6 +7,10 @@ const id = '([A-Za-z0-9][A-Za-z0-9_-]{0,63})';
 const shipmentPath = '/v1/shipments/' + id;
 const legPath = shipmentPath + '/legs/' + id;
 const permitPath = shipmentPath + '/permits/' + id;
+const splitPath = shipmentPath + '/splits/' + id;
+const splitBoxPath = splitPath + '/boxes/' + id;
+const splitLegPath = splitBoxPath + '/legs/' + id;
+const splitPermitPath = splitBoxPath + '/permits/' + id;
 
 function target(url) {
   if (!url || url.length > 2048 || !/^\/[A-Za-z0-9/_-]+(?:\?[^#]*)?$/.test(url)) {
@@ -147,6 +151,79 @@ const routeDefinitions = [
     method: 'GET', pattern: shipmentPath + '/audit', lower: 0, upper: Number.MAX_SAFE_INTEGER,
     handle(gateway, { auth, params: [shipment], page }) {
       return [200, gateway.audit(auth, shipment, page.after, page.limit)];
+    },
+  },
+  {
+    method: 'POST', pattern: shipmentPath + '/splits', acceptsBody: true,
+    handle(gateway, { auth, params: [shipment], body }) {
+      const result = gateway.registerSplit(auth, shipment, body);
+      return [result.replayed ? 200 : 201, result];
+    },
+  },
+  {
+    method: 'GET', pattern: splitPath,
+    handle(gateway, { auth, params: [shipment, plan] }) {
+      return [200, gateway.splitStatus(auth, shipment, plan)];
+    },
+  },
+  {
+    method: 'POST', pattern: splitBoxPath + '/witness', acceptsBody: true,
+    handle(gateway, { auth, params: [shipment, plan, box], body }) {
+      const result = gateway.splitWitness(auth, shipment, plan, box, body);
+      return [result.replayed ? 200 : 201, result];
+    },
+  },
+  {
+    method: 'POST', pattern: splitPath + '/effect', acceptsBody: true,
+    handle(gateway, { auth, params: [shipment, plan], body }) {
+      const result = gateway.effectSplit(auth, shipment, plan, body);
+      return [result.replayed ? 200 : 201, result];
+    },
+  },
+  {
+    method: 'POST', pattern: splitPath + '/abandon', acceptsBody: true,
+    handle(gateway, { auth, params: [shipment, plan], body }) {
+      const result = gateway.abandonSplit(auth, shipment, plan, body);
+      return [result.replayed ? 200 : 201, result];
+    },
+  },
+  {
+    method: 'POST', pattern: splitLegPath + '/review', acceptsBody: true,
+    handle(gateway, { auth, params: [shipment, plan, box, leg], body }) {
+      const result = gateway.subReview(auth, shipment, plan, box, leg, body);
+      return [result.replayed ? 200 : 201, result];
+    },
+  },
+  {
+    method: 'POST', pattern: splitBoxPath + '/permits', acceptsBody: true,
+    handle(gateway, { auth, params: [shipment, plan, box], body }) {
+      const result = gateway.subIssue(auth, shipment, plan, box, body);
+      return [result.replayed ? 200 : 201, result];
+    },
+  },
+  {
+    method: 'POST', pattern: splitPermitPath + '/redeem', acceptsBody: true,
+    handle(gateway, { auth, params: [shipment, plan, box, permit], body }) {
+      const result = gateway.subRedeem(auth, shipment, plan, box, permit, body);
+      return [result.replayed ? 200 : 201, result];
+    },
+  },
+  {
+    method: 'GET', pattern: splitPermitPath,
+    handle(gateway, { auth, params: [shipment, plan, box, permit] }) {
+      return [200, gateway.subProof(auth, shipment, plan, box, permit)];
+    },
+  },
+  {
+    method: 'GET', pattern: splitLegPath + '/evidence/([0-9a-f]{64})',
+    handle(gateway, { auth, params: [shipment, plan, box, leg, digest] }) {
+      return [200, gateway.subEvidence(auth, shipment, plan, box, leg, digest)];
+    },
+  },
+  {
+    method: 'GET', pattern: splitLegPath + '/evidence', lower: -2, upper: MAX_SAMPLES - 1,
+    handle(gateway, { auth, params: [shipment, plan, box, leg], page }) {
+      return [200, gateway.subCanonical(auth, shipment, plan, box, leg, page.after, page.limit)];
     },
   },
 ].map(({ pattern, ...route }) => ({ ...route, match: new RegExp('^' + pattern + '$') }));

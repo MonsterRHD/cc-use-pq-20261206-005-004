@@ -4,6 +4,9 @@ import { createGateway } from './gateway.js';
 import { gatewayServer } from './local/http.js';
 import { MAX_BUNDLE_BYTES, MAX_REGISTRY_BYTES, readJsonFile } from './local/json-file.js';
 import { verifyHistoricalEvidence } from './release/verify.js';
+import { Ledger } from './local/store.js';
+import { readRegistry } from './wire/registry.js';
+import { verifySplitEvidence } from './split/verify.js';
 
 async function main() {
   const { values } = parseArgs({
@@ -13,14 +16,29 @@ async function main() {
       port: { type: 'string', default: '8080' },
       help: { type: 'boolean' },
       verify: { type: 'string' },
+      'verify-split': { type: 'string' },
     },
   });
   const usage = [
     'node src/main.js --config <registry.json> --database <ledger.sqlite> [--port 8080]',
     'node src/main.js --config <registry.json> --verify <audit-bundle.json>',
+    'node src/main.js --config <registry.json> --database <ledger.sqlite> --verify-split <split-bundle.json>',
   ].join('\n');
   if (values.help) {
     console.log(usage);
+    return;
+  }
+  if (values['verify-split']) {
+    if (!values.config || !values.database) throw new Error(usage);
+    const config = await readJsonFile(values.config, MAX_REGISTRY_BYTES);
+    const bundle = await readJsonFile(values['verify-split'], MAX_BUNDLE_BYTES);
+    const registry = readRegistry(config);
+    const ledger = new Ledger(values.database, registry.fingerprint);
+    try {
+      console.log(JSON.stringify(verifySplitEvidence(config, ledger, bundle)));
+    } finally {
+      ledger.close();
+    }
     return;
   }
   if (values.verify) {

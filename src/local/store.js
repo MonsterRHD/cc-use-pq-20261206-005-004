@@ -214,4 +214,169 @@ export class Ledger {
       SELECT id, event, actor, at, facts FROM audit WHERE shipment = ? AND id > ? ORDER BY id LIMIT ?
     `).all(shipment, cursor, limit);
   }
+
+  saveSplitPlan(parent, plan) {
+    this.#statement(`
+      INSERT INTO split_plans(parent, id, request_id, operator, units, status, registered_at)
+      VALUES (?, ?, ?, ?, ?, 'prepared', ?)
+    `).run(parent, plan.id, plan.requestId, plan.operator, JSON.stringify(plan.units), plan.registeredAt);
+  }
+
+  splitPlan(parent, id) {
+    return this.#statement('SELECT * FROM split_plans WHERE parent = ? AND id = ?').get(parent, id);
+  }
+
+  splitPlanByRequest(parent, requestId) {
+    return this.#statement('SELECT * FROM split_plans WHERE parent = ? AND request_id = ?').get(parent, requestId);
+  }
+
+  splitPlans(parent) {
+    return this.#statement('SELECT * FROM split_plans WHERE parent = ? ORDER BY registered_at, id').all(parent);
+  }
+
+  activeSplitPlan(parent) {
+    return this.#statement(`
+      SELECT * FROM split_plans WHERE parent = ? AND status IN ('prepared', 'effected')
+      ORDER BY registered_at DESC LIMIT 1
+    `).get(parent);
+  }
+
+  markSplitStatus(parent, id, status, at, requestId = null) {
+    const column = status === 'effected' ? 'effected_at' : 'abandoned_at';
+    const requestColumn = status === 'effected' ? 'effect_request' : 'abandon_request';
+    const result = this.#statement(`
+      UPDATE split_plans SET status = ?, ${column} = ?, ${requestColumn} = ?
+      WHERE parent = ? AND id = ? AND status = 'prepared'
+    `).run(status, at, requestId, parent, id);
+    if (result.changes !== 1) {
+      throw new Error('cannot change a split plan that is no longer prepared');
+    }
+  }
+
+  saveSplitBox(parent, planId, box) {
+    this.#statement(`
+      INSERT INTO split_boxes(parent, plan, id, destination, units, sub_shipment, status)
+      VALUES (?, ?, ?, ?, ?, ?, 'pending')
+    `).run(parent, planId, box.id, box.destination, JSON.stringify(box.units), box.subShipment);
+  }
+
+  splitBoxes(parent, planId) {
+    return this.#statement('SELECT * FROM split_boxes WHERE parent = ? AND plan = ? ORDER BY id').all(parent, planId);
+  }
+
+  splitBox(parent, planId, boxId) {
+    return this.#statement('SELECT * FROM split_boxes WHERE parent = ? AND plan = ? AND id = ?')
+      .get(parent, planId, boxId);
+  }
+
+  splitBoxBySubShipment(subShipment) {
+    return this.#statement('SELECT * FROM split_boxes WHERE sub_shipment = ?').get(subShipment);
+  }
+
+  markSplitBoxWitnessed(parent, planId, boxId, at) {
+    this.#statement(`
+      UPDATE split_boxes SET status = 'witnessed', witnessed_at = ?
+      WHERE parent = ? AND plan = ? AND id = ? AND status = 'pending'
+    `).run(at, parent, planId, boxId);
+  }
+
+  markSplitBoxesEffected(parent, planId) {
+    this.#statement(`
+      UPDATE split_boxes SET status = 'effected' WHERE parent = ? AND plan = ? AND status = 'witnessed'
+    `).run(parent, planId);
+  }
+
+  saveSplitLeg(parent, planId, boxId, leg, ordinal) {
+    this.#statement(`
+      INSERT INTO split_legs(parent, plan, box, id, device, from_site, to_site, starts_at, ends_at, ordinal)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(parent, planId, boxId, leg.id, leg.deviceId, leg.from, leg.to,
+      leg.startsAt, leg.endsAt, ordinal);
+  }
+
+  splitLegs(parent, planId, boxId) {
+    return this.#statement(`
+      SELECT id, device, from_site, to_site, starts_at, ends_at, ordinal
+      FROM split_legs WHERE parent = ? AND plan = ? AND box = ? ORDER BY ordinal
+    `).all(parent, planId, boxId);
+  }
+
+  splitLeg(parent, planId, boxId, legId) {
+    return this.#statement(`
+      SELECT id, device, from_site, to_site, starts_at, ends_at, ordinal
+      FROM split_legs WHERE parent = ? AND plan = ? AND box = ? AND id = ?
+    `).get(parent, planId, boxId, legId);
+  }
+
+  splitWitness(parent, planId, boxId) {
+    return this.#statement('SELECT * FROM split_witnesses WHERE parent = ? AND plan = ? AND box = ?')
+      .get(parent, planId, boxId);
+  }
+
+  saveSplitWitness(parent, planId, boxId, witness) {
+    this.#statement(`
+      INSERT INTO split_witnesses(parent, plan, box, request_id, operator, site, seal_digest, decision, note, recorded_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(parent, planId, boxId, witness.requestId, witness.operator, witness.site,
+      witness.sealDigest, witness.decision, witness.note, witness.recordedAt);
+    return this.splitWitness(parent, planId, boxId);
+  }
+
+  saveSubPermit(permit) {
+    this.#statement(`
+      INSERT INTO sub_permits(id, sub_shipment, parent, plan, box, issue_request, issued_by, destination,
+        ttl_ms, issued_at, expires_at, proof, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')
+    `).run(permit.id, permit.subShipment, permit.parent, permit.plan, permit.box, permit.requestId,
+      permit.issuedBy, permit.destination, permit.ttlMs, permit.issuedAt, permit.expiresAt,
+      JSON.stringify(permit.proof));
+    return this.subPermit(permit.id);
+  }
+
+  subPermit(id) {
+    return this.#statement('SELECT * FROM sub_permits WHERE id = ?').get(id);
+  }
+
+  subPermitByRequest(subShipment, requestId) {
+    return this.#statement('SELECT * FROM sub_permits WHERE sub_shipment = ? AND issue_request = ?')
+      .get(subShipment, requestId);
+  }
+
+  subPermitsForParent(parent) {
+    return this.#statement('SELECT * FROM sub_permits WHERE parent = ?').all(parent);
+  }
+
+  subPermitsForBox(parent, planId, boxId) {
+    return this.#statement('SELECT * FROM sub_permits WHERE parent = ? AND plan = ? AND box = ?')
+      .all(parent, planId, boxId);
+  }
+
+  activeSubPermitsForParent(parent) {
+    return this.#statement("SELECT * FROM sub_permits WHERE parent = ? AND status = 'active'").all(parent);
+  }
+
+  finalizeSubPermit(id, status, at) {
+    const result = this.#statement(`
+      UPDATE sub_permits SET status = ?, finalized_at = ? WHERE id = ? AND status = 'active'
+    `).run(status, at, id);
+    if (result.changes !== 1) {
+      throw new Error('cannot finalize a sub-permit that no longer has an active state');
+    }
+  }
+
+  subRedemption(id) {
+    return this.#statement('SELECT * FROM sub_redemptions WHERE permit = ?').get(id);
+  }
+
+  saveSubRedemption(id, requestId, operator, at) {
+    this.#statement(`
+      INSERT INTO sub_redemptions(permit, request_id, operator, site, redeemed_at) VALUES (?, ?, ?, ?, ?)
+    `).run(id, requestId, operator.id, operator.site, at);
+    return this.subRedemption(id);
+  }
+
+  subShipmentKey(subShipment) {
+    return this.#statement('SELECT parent, plan, id AS box FROM split_boxes WHERE sub_shipment = ?')
+      .get(subShipment);
+  }
 }

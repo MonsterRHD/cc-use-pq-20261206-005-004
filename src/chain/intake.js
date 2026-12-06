@@ -1,4 +1,5 @@
 import { authorizeEnvelope, parseEnvelope } from '../wire/envelope.js';
+import { authorizeSubEnvelope } from '../split/subroute.js';
 
 export const SEAL_SLOT = -1;
 
@@ -74,11 +75,25 @@ function intake(ledger, envelope, now) {
 
 export function ingestEvidence(registry, ledger, wire, now, onQuarantine) {
   const envelope = parseEnvelope(wire);
+  const subRoute = registry.shipments.has(envelope.statement.shipmentId)
+    ? null
+    : authorizeSubEnvelope(registry, ledger, envelope, now);
+  if (subRoute) {
+    const shipment = { id: subRoute.subShipment };
+    const leg = subRoute.leg;
+    return ledger.write(() => {
+      const { changed, ...receipt } = intake(ledger, envelope, now);
+      if (changed) {
+        onQuarantine({ sub: true, key: subRoute.key, legId: leg.id }, receipt.code);
+      }
+      return receipt;
+    });
+  }
   const { shipment, leg } = authorizeEnvelope(registry, envelope, now);
   return ledger.write(() => {
     const { changed, ...receipt } = intake(ledger, envelope, now);
     if (changed) {
-      onQuarantine(shipment.id, leg.id, receipt.code);
+      onQuarantine({ sub: false, shipmentId: shipment.id, legId: leg.id }, receipt.code);
     }
     return receipt;
   });
